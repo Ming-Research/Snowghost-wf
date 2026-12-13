@@ -13,24 +13,9 @@
 # nothing, which the engine reads as a test that did not run. What became of
 # each test is JUnit XML in the artifact `test-results`.
 #
-# GitHub takes a request when the local runners are busy. It restores
+# Each GitHub runner starts with a clean checkout. It restores
 # whitefootc's records from main and installs the pinned release's LLVM.
 # An older checkout without the kit action still builds from source.
-#
-# Normally the tests run on the owner's own machine, the self-hosted runner 14900k, as
-# the fast workflow of wf-agents does, because an agent waits for this
-# workflow each time it asks for tests. Each runner of that machine keeps its
-# checkout between runs, and with it build/: the compiler's download and its
-# cache (build/whitefoot-cache), which keeps each module's verdicts, proofs
-# and compiled code, so a run checks and compiles again only what an edit
-# reaches. The checkout leaves them in place (`clean: false`), and the step
-# after it clears the rest of what the last run left. A job there has no
-# root, and needs none: it checks the LLVM the machine keeps
-# (`make toolchain-check`) and installs nothing. Every test runs there.
-#
-# It runs only by hand, never on a pull request: the repository is public,
-# and a trigger by a pull request would run anyone's code on the owner's
-# machine.
 name: fast
 run-name: fast ${{ inputs.call }} on ${{ inputs.runner }}
 
@@ -44,10 +29,9 @@ on:
         description: A value only the request that asks for this run knows, which the run's name holds
         required: true
       runner:
-        description: A self-hosted runner label or github for a fresh Ubuntu machine
-        # The default is there only so that an engine installed before wf-agents PR694 can dispatch this workflow; it is removed once the installed engine is at or after PR694.
+        description: The machine name the engine uses to find the run
         required: false
-        default: '14900k'
+        default: 'github'
       tests:
         description: The tests to run, each name followed by a line break
         required: false
@@ -66,7 +50,7 @@ permissions:
 jobs:
   tests:
     name: tests (${{ inputs.runner }})
-    runs-on: ${{ inputs.runner == 'github' && 'ubuntu-24.04' || fromJSON(format('["self-hosted","{0}"]', inputs.runner)) }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
       TESTS_JUNIT: ${{ github.workspace }}/build/test-results/tests (${{ inputs.runner }}).xml
@@ -78,18 +62,7 @@ jobs:
           ref: ${{ inputs.commit }}
           submodules: true
           fetch-depth: 0
-          clean: false
-          # No later step pushes, so the token is not left in the checkout,
-          # which the runner keeps.
           persist-credentials: false
-
-      # What the builds make stays; the results go, since run-tests.py adds
-      # to them.
-      - name: Clear what the last run left
-        run: |
-          git clean -ffdxq -e /build
-          git submodule foreach --quiet --recursive git clean -ffdxq
-          rm -rf build/test-results
 
       # The names given, one a line, and whether they need the compiler.
       - name: Read the names
@@ -124,26 +97,13 @@ jobs:
           echo "DESIGN_REVIEW_BASE=$design_review_base" >> "$GITHUB_ENV"
           git log --oneline -1 "$design_review_base"
 
-      # whitefootc compiles programs with /usr/bin/clang and links a cached
-      # build's fragments with LLD on Linux; both must be the LLVM major the
-      # pinned release was built with (whitefoot-kit/downstream.md). The
-      # machine keeps its own, which no job may change, so the job checks it
-      # (make toolchain-check, which downloads the compiler first when build/
-      # lacks it) and installs nothing.
       - name: Restore main's compiler cache on GitHub
-        if: inputs.runner == 'github' && steps.names.outputs.compiler == 'true' && hashFiles('whitefoot-kit/ci/compiler-cache/action.yml') != ''
+        if: steps.names.outputs.compiler == 'true' && hashFiles('whitefoot-kit/ci/compiler-cache/action.yml') != ''
         uses: ./whitefoot-kit/ci/compiler-cache
 
       - name: Install the pinned release's LLVM on GitHub
-        if: inputs.runner == 'github' && steps.names.outputs.compiler == 'true'
+        if: steps.names.outputs.compiler == 'true'
         run: make toolchain
-
-      - name: Download the pinned compiler and check the machine's LLVM
-        if: inputs.runner != 'github' && steps.names.outputs.compiler == 'true'
-        run: |
-          make toolchain-check
-          ld.lld --version
-          /usr/bin/clang --version
 
       - name: Test
         run: whitefoot-kit/ci/run-tests.py --names "$RUNNER_TEMP/names"
